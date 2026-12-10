@@ -53,14 +53,46 @@ builder.Services.AddScoped<IIdentityDocumentStorageService, IdentityDocumentStor
 builder.Services.AddScoped<ITaskDocumentStorageService, TaskDocumentStorageService>();
 builder.Services.AddHttpClient<IGoogleCalendarService, GoogleCalendarService>();
 
-// CORS – allow React dev server
+// CORS – allow local React dev server & Cloudflare Pages frontend
+var configuredOrigins = builder.Configuration
+    .GetSection("Cors:AllowedOrigins")
+    .Get<string[]>()
+    ?.Select(o => o.Trim().TrimEnd('/'))
+    .Where(o => !string.IsNullOrWhiteSpace(o))
+    .ToHashSet(StringComparer.OrdinalIgnoreCase)
+    ?? new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+if (configuredOrigins.Count == 0)
+{
+    configuredOrigins.Add("http://localhost:5173");
+}
+
+var allowCloudflarePages = builder.Configuration.GetValue("Cors:AllowCloudflarePages", true);
+
 builder.Services.AddCors(options =>
 {
-    options.AddPolicy("AllowReactDev", policy =>
+    options.AddPolicy("AllowFrontend", policy =>
     {
-        policy.WithOrigins("http://localhost:5173")
+        policy.SetIsOriginAllowed(origin =>
+              {
+                  if (string.IsNullOrWhiteSpace(origin))
+                      return false;
+
+                  var normalizedOrigin = origin.Trim().TrimEnd('/');
+                  if (configuredOrigins.Contains(normalizedOrigin))
+                      return true;
+
+                  if (allowCloudflarePages && Uri.TryCreate(normalizedOrigin, UriKind.Absolute, out var uri))
+                  {
+                      return uri.Scheme == Uri.UriSchemeHttps &&
+                             uri.Host.EndsWith(".pages.dev", StringComparison.OrdinalIgnoreCase);
+                  }
+
+                  return false;
+              })
               .AllowAnyHeader()
-              .AllowAnyMethod();
+              .AllowAnyMethod()
+              .WithExposedHeaders("Content-Disposition");
     });
 });
 
@@ -81,7 +113,7 @@ if (app.Environment.IsDevelopment())
     app.UseSwaggerUI();
 }
 
-app.UseCors("AllowReactDev");
+app.UseCors("AllowFrontend");
 app.UseAuthentication();
 app.UseAuthorization();
 app.MapControllers();
